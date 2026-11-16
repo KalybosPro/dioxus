@@ -631,6 +631,19 @@ pub fn create_wasm_jump_table(patch: &Path, cache: &HotpatchModuleCache) -> Resu
             continue;
         };
 
+        // A `wbg_cast` cast descriptor (`breaks_if_inlined::<From, To>`). The only caller is the
+        // patch's own `wbg_cast`, which is rewritten below to call the main module's `wbg_cast`
+        // instead, so nothing calls the descriptor. But the import itself would stay: wasm-bindgen
+        // removed every descriptor from the main module, so the host has nothing to satisfy it
+        // with, and instantiating the patch fails with "function import requires a callable".
+        // It is satisfied by a local stub, as the other descriptors are.
+        if is_wbg_cast_descriptor(import.name.as_str()) {
+            let name = import.name.as_str().to_string();
+            new.imports.delete(env_func_import);
+            convert_func_to_ifunc_call(&mut new, ifunc_table_initializer, func_id, 0, name);
+            continue;
+        }
+
         if cache.old_exports.contains(import.name.as_str())
             || cache.old_imports.contains(import.name.as_str())
         {
@@ -1478,6 +1491,25 @@ fn name_is_bindgen_symbol(name: &str) -> bool {
         || (name.contains("wasm_bindgen..closure..WasmClosure") && name.contains("describe"))
         || (name.contains("wasm_bindgen7closure16Closure") && name.contains("describe"))
         || (name.contains("wasm_bindgen7convert8closures") && name.contains("describe_invoke"))
+}
+
+/// Whether `name` is a `wbg_cast` cast descriptor, `wasm_bindgen::__rt::wbg_cast::breaks_if_inlined`
+/// (legacy or v0 mangling). wasm-bindgen runs these to learn a cast's types, then rewrites their
+/// callers and deletes them, so the main module never has them.
+fn is_wbg_cast_descriptor(name: &str) -> bool {
+    name.contains("wbg_cast") && name.contains("breaks_if_inlined")
+}
+
+#[test]
+fn wbg_cast_descriptors_are_recognised() {
+    assert!(is_wbg_cast_descriptor(
+        "_ZN12wasm_bindgen4__rt8wbg_cast17breaks_if_inlined17hd31334fb1ad3f95cE"
+    ));
+    // The cast itself is not a descriptor: it is rewritten to call the main module's.
+    assert!(!is_wbg_cast_descriptor(
+        "_ZN12wasm_bindgen4__rt8wbg_cast17h67c2fee119b63432E"
+    ));
+    assert!(!is_wbg_cast_descriptor("__wbindgen_malloc"));
 }
 
 // Test for bindgen symbols. As we find more bad symbols, add them here
